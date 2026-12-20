@@ -240,7 +240,7 @@ type SnapshotDescriptor struct {
 	RootID string
 	// Kind identifies copy or pinned-Git storage.
 	Kind SnapshotKind
-	// Commit is set for pinned Git snapshots.
+	// Commit is set for snapshots captured from a Git commit.
 	Commit string
 	// Digest is the immutable manifest SHA-256.
 	Digest string

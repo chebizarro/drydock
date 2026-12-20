@@ -267,6 +267,18 @@ func (m *Manager) CreateMutable(ctx context.Context, opts MutableCopyOptions) (_
 	if err != nil {
 		return nil, err
 	}
+	return m.createCopy(opts, allowlist, "", func(filesRoot string) (map[string]ManifestEntry, error) {
+		entries := make(map[string]ManifestEntry)
+		for _, allowed := range allowlist {
+			if err := copyAllowed(ctx, source, filesRoot, allowed, entries); err != nil {
+				return nil, err
+			}
+		}
+		return entries, nil
+	})
+}
+
+func (m *Manager) createCopy(opts MutableCopyOptions, allowlist []string, commit string, fill func(string) (map[string]ManifestEntry, error)) (_ *Snapshot, err error) {
 	id, err := newID()
 	if err != nil {
 		return nil, err
@@ -283,13 +295,11 @@ func (m *Manager) CreateMutable(ctx context.Context, opts MutableCopyOptions) (_
 		}
 	}()
 
-	entries := make(map[string]ManifestEntry)
-	for _, allowed := range allowlist {
-		if err := copyAllowed(ctx, source, filesRoot, allowed, entries); err != nil {
-			return nil, err
-		}
+	entries, err := fill(filesRoot)
+	if err != nil {
+		return nil, err
 	}
-	if len(entries) == 0 {
+	if len(entries) == 0 && commit == "" {
 		return nil, fmt.Errorf("workspace snapshot: allowlist matched no files")
 	}
 	now := m.now().UTC()
@@ -298,15 +308,15 @@ func (m *Manager) CreateMutable(ctx context.Context, opts MutableCopyOptions) (_
 		ttl = m.snapshotTTL
 	}
 	s := &Snapshot{
-		ID: id, Kind: KindMutableCopy, PatchRef: strings.TrimSpace(opts.PatchRef),
+		ID: id, Kind: KindMutableCopy, Commit: commit, PatchRef: strings.TrimSpace(opts.PatchRef),
 		PatchHash: hashBytes(opts.Patch), Allowlist: allowlist, CreatedAt: now,
 		ExpiresAt: now.Add(ttl), manager: m, filesRoot: filesRoot, storagePath: snapshotRoot,
 		patch: append([]byte(nil), opts.Patch...), entries: entries,
-		immutableKind: KindMutableCopy, immutablePatchRef: strings.TrimSpace(opts.PatchRef),
+		immutableKind: KindMutableCopy, immutableCommit: commit, immutablePatchRef: strings.TrimSpace(opts.PatchRef),
 		immutablePatchHash: hashBytes(opts.Patch),
 		immutableAllowlist: append([]string(nil), allowlist...),
 	}
-	s.ManifestHash = manifestHash(s.Kind, "", s.PatchRef, s.PatchHash, allowlist, entries)
+	s.ManifestHash = manifestHash(s.Kind, commit, s.PatchRef, s.PatchHash, allowlist, entries)
 	s.immutableManifestHash = s.ManifestHash
 	if err := writeManifest(snapshotRoot, s); err != nil {
 		return nil, err

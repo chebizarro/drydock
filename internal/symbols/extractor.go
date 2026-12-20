@@ -31,21 +31,29 @@ func (e *Extractor) Close() {
 // Extract parses the source with the given language's tree-sitter grammar
 // and returns all symbol declarations found.
 func (e *Extractor) Extract(lang string, source []byte) ([]Symbol, error) {
+	return e.ExtractContext(context.Background(), lang, source)
+}
+
+// ExtractContext is the cancellable counterpart of Extract.
+func (e *Extractor) ExtractContext(ctx context.Context, lang string, source []byte) ([]Symbol, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cfg, ok := languages[lang]
 	if !ok {
 		return nil, fmt.Errorf("unsupported language: %s", lang)
 	}
 
 	e.parser.SetLanguage(cfg.language)
-	tree, err := e.parser.ParseCtx(context.Background(), nil, source)
+	tree, err := e.parser.ParseCtx(ctx, nil, source)
 	if err != nil {
 		return nil, fmt.Errorf("tree-sitter parse failed: %w", err)
 	}
 	defer tree.Close()
 
 	var symbols []Symbol
-	walkNode(tree.RootNode(), source, cfg, "", &symbols)
-	return symbols, nil
+	walkNode(ctx, tree.RootNode(), source, cfg, "", &symbols)
+	return symbols, ctx.Err()
 }
 
 // ExtractChanged returns only symbols whose line ranges overlap with changedLines (0-based).
@@ -93,8 +101,8 @@ func SupportedLanguages() []string {
 	return langs
 }
 
-func walkNode(node *sitter.Node, source []byte, cfg *langConfig, parent string, symbols *[]Symbol) {
-	if node == nil {
+func walkNode(ctx context.Context, node *sitter.Node, source []byte, cfg *langConfig, parent string, symbols *[]Symbol) {
+	if node == nil || ctx.Err() != nil {
 		return
 	}
 
@@ -125,7 +133,7 @@ func walkNode(node *sitter.Node, source []byte, cfg *langConfig, parent string, 
 			// For classes/types that contain methods, recurse with this as parent
 			if spec.isContainer {
 				for i := 0; i < int(node.ChildCount()); i++ {
-					walkNode(node.Child(i), source, cfg, name, symbols)
+					walkNode(ctx, node.Child(i), source, cfg, name, symbols)
 				}
 				return
 			}
@@ -134,7 +142,7 @@ func walkNode(node *sitter.Node, source []byte, cfg *langConfig, parent string, 
 
 	// Recurse into children
 	for i := 0; i < int(node.ChildCount()); i++ {
-		walkNode(node.Child(i), source, cfg, parent, symbols)
+		walkNode(ctx, node.Child(i), source, cfg, parent, symbols)
 	}
 }
 

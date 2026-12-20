@@ -38,12 +38,24 @@ type ContentSearchFacade struct{}
 
 func NewContentSearchFacade() ContentSearchFacade { return ContentSearchFacade{} }
 
-func (ContentSearchFacade) Search(ctx context.Context, source ContentSource, req ContentSearchRequest) ([]ContentSearchHit, error) {
+func (f ContentSearchFacade) Search(ctx context.Context, source ContentSource, req ContentSearchRequest) ([]ContentSearchHit, error) {
+	hits, _, err := f.search(ctx, source, req, nil, false)
+	return hits, err
+}
+
+func (f ContentSearchFacade) SearchFiltered(ctx context.Context, source ContentSource, req ContentSearchRequest, accept func(string) bool) ([]ContentSearchHit, bool, error) {
+	return f.search(ctx, source, req, accept, true)
+}
+
+func (ContentSearchFacade) search(ctx context.Context, source ContentSource, req ContentSearchRequest, accept func(string) bool, probe bool) ([]ContentSearchHit, bool, error) {
+	if probe && ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
 	if source == nil {
-		return nil, fmt.Errorf("contextbuilder: content source is required")
+		return nil, false, fmt.Errorf("contextbuilder: content source is required")
 	}
 	if strings.TrimSpace(req.Query) == "" {
-		return nil, fmt.Errorf("contextbuilder: search query is required")
+		return nil, false, fmt.Errorf("contextbuilder: search query is required")
 	}
 	pattern := req.Query
 	if !req.Regex {
@@ -51,7 +63,7 @@ func (ContentSearchFacade) Search(ctx context.Context, source ContentSource, req
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
-		return nil, fmt.Errorf("contextbuilder: compile search pattern: %w", err)
+		return nil, false, fmt.Errorf("contextbuilder: compile search pattern: %w", err)
 	}
 	limit := req.MaxResults
 	if limit <= 0 {
@@ -66,37 +78,43 @@ func (ContentSearchFacade) Search(ctx context.Context, source ContentSource, req
 	}
 	paths, err := source.ListPaths(ctx, prefix)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var hits []ContentSearchHit
 	for _, path := range paths {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if req.TestsOnly && !isTestPath(path) {
+		if (req.TestsOnly && !isTestPath(path)) || (accept != nil && !accept(path)) {
 			continue
 		}
 		content, err := source.ReadFile(ctx, path)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		scanner := bufio.NewScanner(strings.NewReader(string(content)))
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		line := 0
 		for scanner.Scan() {
+			if probe && ctx.Err() != nil {
+				return nil, false, ctx.Err()
+			}
 			line++
 			if re.MatchString(scanner.Text()) {
+				if probe && len(hits) == limit {
+					return hits, true, nil
+				}
 				hits = append(hits, ContentSearchHit{Path: path, Line: line, Text: scanner.Text()})
-				if len(hits) >= limit {
-					return hits, nil
+				if !probe && len(hits) >= limit {
+					return hits, false, nil
 				}
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			return nil, fmt.Errorf("contextbuilder: scan %s: %w", path, err)
+			return nil, false, fmt.Errorf("contextbuilder: scan %s: %w", path, err)
 		}
 	}
-	return hits, nil
+	return hits, false, nil
 }
 
 func isTestPath(path string) bool {
